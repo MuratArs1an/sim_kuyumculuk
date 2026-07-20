@@ -8,6 +8,7 @@ urllib3.util.connection.allowed_gai_family = lambda: socket.AF_INET
 import requests
 import time
 import os
+from datetime import datetime, timezone
 
 app = Flask(
     __name__,
@@ -42,6 +43,14 @@ def fetch_json(url, headers, timeout=15):
 # Basit cache: OzanDöviz’i yormaz, Render’da da stabil olur
 _CACHE = {"ts": 0, "data": None}
 CACHE_SECONDS = 60
+
+def gold_response(data, timestamp):
+    response = jsonify(data)
+    response.headers["X-Prices-Updated-At"] = datetime.fromtimestamp(
+        timestamp, tz=timezone.utc
+    ).isoformat()
+    return response
+
 @app.route("/")
 def index():
     return render_template("index.html")
@@ -60,7 +69,7 @@ def gold_prices():
     global _CACHE
     now = time.time()
     if _CACHE["data"] is not None and (now - _CACHE["ts"] < CACHE_SECONDS):
-        return jsonify(_CACHE["data"])
+        return gold_response(_CACHE["data"], _CACHE["ts"])
 
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -127,7 +136,7 @@ def gold_prices():
                      "satis": f"{gram_satis * 0.912:,.2f}"})
 
         _CACHE = {"ts": now, "data": data}
-        return jsonify(data)
+        return gold_response(data, now)
 
     except requests.exceptions.RequestException as e:
         # Ağ/timeout/DNS/403 vb.
