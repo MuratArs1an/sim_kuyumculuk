@@ -156,9 +156,22 @@
 
 table {
   width: 100%;
-  min-width: 700px;
+  min-width: 0;
+  table-layout: fixed;
   border-collapse: separate;
   border-spacing: 0 10px;
+}
+
+th:first-child,
+td:first-child {
+  width: 42%;
+}
+
+th:nth-child(2),
+td:nth-child(2),
+th:nth-child(3),
+td:nth-child(3) {
+  width: 29%;
 }
 
 thead tr {
