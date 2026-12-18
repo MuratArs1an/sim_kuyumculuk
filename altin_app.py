@@ -18,6 +18,8 @@ PRICE_URL = (
     "https://prdprc.saglamoglu.app/api/v1/prices/currentmarketproductprices"
 )
 CACHE_SECONDS = 60
+REFRESH_AHEAD_SECONDS = 15
+MIN_REFRESH_GAP_SECONDS = 3
 ERROR_RETRY_SECONDS = 15
 TURKEY_TZ = timezone(timedelta(hours=3))
 CUSTOMER_GROUP = 5
@@ -32,7 +34,7 @@ PRODUCTS = {
     "ata": 50,
 }
 
-_CACHE = {"data": None, "ts": 0, "expires": 0, "retry": 0}
+_CACHE = {"data": None, "ts": 0, "expires": 0, "retry": 0, "next_refresh": 0}
 _LOCK = Lock()
 
 
@@ -122,7 +124,7 @@ def calculate_prices(payload, now):
     # Katsayilari yeniden uygulamiyoruz.
     for key, name, buy_offset, sell_offset in (
         ("ceyrek", "E. Çeyrek", 0, 25),
-        ("yarim", "E. Yarım", 0, 75),
+        ("yarim", "E. Yarım", 0, 50),
         ("teklik", "E. Teklik", 0, 100),
         ("ata", "E. Ata Lira", -50, 100),
     ):
@@ -176,7 +178,9 @@ def gold_prices():
     with _LOCK:
         now = time.time()
         if _CACHE["data"] is not None and now < _CACHE["expires"]:
-            return gold_response(_CACHE["data"], _CACHE["ts"], _CACHE["expires"])
+            remaining = _CACHE["expires"] - now
+            if remaining > REFRESH_AHEAD_SECONDS or now < _CACHE["next_refresh"]:
+                return gold_response(_CACHE["data"], _CACHE["ts"], _CACHE["expires"])
 
         # Guncelligini kaybeden fiyatlar yeniden kullanilmaz.
         _CACHE.update({"data": None, "ts": 0, "expires": 0})
@@ -190,17 +194,16 @@ def gold_prices():
                 raise ValueError("Fiyat gecerlilik suresi doldu")
             _CACHE.update({
                 "data": data, "ts": updated_at,
-                "expires": expires_at, "retry": 0
+                "expires": expires_at, "retry": 0,
+                "next_refresh": time.time() + MIN_REFRESH_GAP_SECONDS
             })
             return gold_response(data, updated_at, expires_at)
         except Exception as e:
             print("Saglamoglu API error:", repr(e), flush=True)
             _CACHE.update({
                 "data": None, "ts": 0, "expires": 0,
-                "retry": time.time() + ERROR_RETRY_SECONDS
+                "retry": time.time() + ERROR_RETRY_SECONDS, "next_refresh": 0
             })
             return error_response()
-
-
 
 
