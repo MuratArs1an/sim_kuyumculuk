@@ -201,7 +201,21 @@ def gold_prices():
             })
             return error_response()
 
+test_urls = {
+    "OZANKUR HAS": "https://ozankur.com/mainpagedataredis.php",
+    "OZANKUR SARRAFIYE": "https://ozankur.com/onlinesarrafiyetlpagedataredis.php"
+}
 
+for name, url in test_urls.items():
+    try:
+        r = requests.get(url, timeout=7)
+
+        print(name, "STATUS:", r.status_code, flush=True)
+        print(name, "LAST-MODIFIED:",
+              r.headers.get("Last-Modified"), flush=True)
+
+    except Exception as e:
+        print(name, "ERROR:", str(e), flush=True)
 
 
 
