@@ -133,7 +133,7 @@ def calculate_prices(payload, now):
 
     add_item(
         "22 Ayar Hurda Bilezik",
-        has_buy * Decimal("0.912") - 3,
+        has_buy * Decimal("0.912") - 5,
         has_sell * Decimal("0.912"),
     )
     return data, updated_at, expires_at
