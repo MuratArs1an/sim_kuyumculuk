@@ -122,7 +122,7 @@ def calculate_prices(payload, now):
     # Katsayilari yeniden uygulamiyoruz.
     for key, name, buy_offset, sell_offset in (
         ("ceyrek", "E. Çeyrek", 0, 25),
-        ("yarim", "E. Yarım", 0, 50),
+        ("yarim", "E. Yarım", 0, 75),
         ("teklik", "E. Teklik", 0, 100),
         ("ata", "E. Ata Lira", -50, 100),
     ):
