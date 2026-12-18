@@ -4,6 +4,12 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Sim Kuyumculuk — Altın Fiyatları</title>
+    <!-- TV görünümü yalnızca ?tv=1 bağlantısında etkin. -->
+    <script>
+      if (/(?:^|[?&])tv=1(?:&|$)/.test(window.location.search)) {
+        document.documentElement.classList.add("tv-mode");
+      }
+    </script>
     <style>
     :root {
         --bg1: #071226;
@@ -320,6 +326,113 @@ tbody tr:hover {
         color: var(--muted);
         padding: 14px;
         margin-top: 8px;
+      }
+
+      /* Magaza televizyonu: sekiz satirin tamamini gorunum alanina sigdir. */
+      html.tv-mode,
+      html.tv-mode body {
+        height: 100%;
+        height: 100vh;
+        overflow: hidden;
+      }
+      html.tv-mode body {
+        display: flex;
+        flex-direction: column;
+        padding: 0;
+      }
+      .tv-mode .nav {
+        position: relative;
+        flex: 0 0 auto;
+      }
+      .tv-mode .nav-inner {
+        max-width: none;
+        padding: 0 3vw;
+        height: 11vh;
+        min-height: 45px;
+      }
+      .tv-mode .brand .logo {
+        width: 6vh;
+        height: 6vh;
+        min-width: 36px;
+        min-height: 36px;
+      }
+      .tv-mode .brand .logo img {
+        height: 10vh;
+        max-width: 15vw;
+        object-fit: contain;
+      }
+      .tv-mode .brand .title {
+        font-size: clamp(16px, 2.8vh, 30px);
+      }
+      .tv-mode .brand .subtitle,
+      .tv-mode .nav-links a {
+        font-size: clamp(11px, 1.8vh, 20px);
+      }
+      .tv-mode .container {
+        display: flex;
+        flex: 1 1 auto;
+        width: 100%;
+        max-width: none;
+        min-height: 0;
+        margin: 0 auto;
+        padding: 0 3vw 1vh;
+      }
+      .tv-mode .card {
+        width: 100%;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        padding: 0;
+        border: none;
+        box-shadow: none;
+        overflow: hidden;
+      }
+      .tv-mode .card-header {
+        justify-content: flex-end;
+        flex: 0 0 auto;
+        min-height: 2.8vh;
+      }
+      .tv-mode .card-title {
+        display: none;
+      }
+      .tv-mode .updated {
+        font-size: clamp(10px, 1.6vh, 18px);
+        white-space: nowrap;
+      }
+      .tv-mode .table-wrap {
+        flex: 1 1 auto;
+        min-height: 0;
+        margin: 0;
+        overflow: hidden;
+      }
+      .tv-mode table {
+        height: 100%;
+        width: 100%;
+        border-spacing: 0 clamp(2px, 0.55vh, 6px);
+      }
+      .tv-mode th {
+        padding: 0.55vh 1.5vw;
+        font-size: clamp(11px, 1.85vh, 22px);
+      }
+      .tv-mode tbody td {
+        padding: 0.65vh 1.5vw;
+        font-size: clamp(14px, 2.8vh, 34px);
+      }
+      .tv-mode .price-label {
+        display: none;
+      }
+      .tv-mode .price-value {
+        white-space: nowrap;
+      }
+      .tv-mode #price-status {
+        flex: 0 0 auto;
+        height: 2.8vh !important;
+        margin: 0 !important;
+        font-size: clamp(10px, 1.65vh, 18px);
+        text-align: center;
+      }
+      .tv-mode .footer {
+        display: none;
       }
     </style>
   </head>
