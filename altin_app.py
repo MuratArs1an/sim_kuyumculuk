@@ -288,6 +288,16 @@ def gold_prices():
 
             return response, 503
 
+try:
+    test = requests.get(
+        "https://prdprc.saglamoglu.app/api/v1/prices/currentmarketproductprices",
+        timeout=10
+    )
+    print("SAGLAMOGLU TEST:", test.status_code, flush=True)
+
+except Exception as e:
+    print("SAGLAMOGLU TEST ERROR:", str(e), flush=True)
+
 
 
 
