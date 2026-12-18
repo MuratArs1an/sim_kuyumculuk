@@ -3,7 +3,7 @@
 from flask import Flask, jsonify, render_template
 import os
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 from threading import Lock
 import requests
@@ -14,83 +14,119 @@ app = Flask(
     static_folder=os.path.join(os.path.dirname(__file__), "static"),
 )
 
-MAIN_URL = "https://ozankur.com/mainpagedataredis.php"
-SARRAFIYE_URL = "https://ozankur.com/onlinesarrafiyetlpagedataredis.php"
-
+PRICE_URL = (
+    "https://prdprc.saglamoglu.app/api/v1/prices/currentmarketproductprices"
+)
 CACHE_SECONDS = 60
 ERROR_RETRY_SECONDS = 15
+TURKEY_TZ = timezone(timedelta(hours=3))
+CUSTOMER_GROUP = 5
+
+# Kaynak urun kodlari. 50'nin eski Ata oldugunu yayindan once teyit edin.
+PRODUCTS = {
+    "has": 1,
+    "ons": 2,
+    "ceyrek": 36,
+    "yarim": 38,
+    "teklik": 40,
+    "ata": 50,
+}
 
 _CACHE = {"data": None, "ts": 0, "expires": 0, "retry": 0}
 _LOCK = Lock()
 
 
 def number(value):
-    # Ozan Kur sayilari 6088.1, 9964 gibi ondalik/duz sayilar seklinde geliyor.
-    if isinstance(value, bool):
-        raise ValueError("Gecersiz fiyat")
-    n = Decimal(str(value).strip().replace(",", "."))
+    n = Decimal(str(value))
     if not n.is_finite() or n <= 0:
         raise ValueError("Gecersiz fiyat")
     return n
 
 
-def fetch_data(url):
+def source_timestamp(value):
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    # Ornek API verileri Istanbul yerel saatinde, saat dilimi eki olmadan geliyor.
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=TURKEY_TZ)
+    return parsed.timestamp()
+
+
+def fetch_prices():
     response = requests.get(
-        url,
-        headers={"Accept": "application/json", "Cache-Control": "no-cache"},
-        timeout=(4, 7),
+        PRICE_URL,
+        headers={"Accept": "application/json"},
+        timeout=(4, 8),
     )
     response.raise_for_status()
-    payload = response.json()
-    if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
-        raise ValueError("Gecersiz Ozan Kur yaniti")
-    return payload["data"]
+    return response.json()
 
 
-def quote(item):
-    buy = number(item["alis"])
-    sell = number(item["satis"])
-    if sell < buy:
-        raise ValueError("Alis ve satis fiyatlari gecersiz")
-    return buy, sell
+def calculate_prices(payload, now):
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+        raise ValueError("Gecersiz API yaniti")
+    if "status" in payload and payload["status"] != 200:
+        raise ValueError("Kaynak basarisiz yanit verdi")
 
+    required_ids = set(PRODUCTS.values())
+    selected = {}
+    for item in payload["data"]:
+        if not isinstance(item, dict):
+            continue
+        code = item.get("marketProductId")
+        if item.get("customerGroupId") != CUSTOMER_GROUP or code not in required_ids:
+            continue
+        if code in selected:
+            raise ValueError(f"Tekrar eden urun ID: {code}")
 
-def calculate_prices(main, sarrafiye):
-    has_buy, has_sell = quote(main["ALTIN"])
-    ons_buy, ons_sell = quote(main["ONS"])
+        if any(item.get(key) is not True for key in (
+            "isVisible", "buyTradeStatus", "sellTradeStatus"
+        )):
+            raise ValueError(f"Urun isleme kapali veya gorunmez: {code}")
 
+        # Gonderilen ornekte ve web tablosunda kucuk deger Alis sutununda.
+        buy = number(item["customerBuysAt"])
+        sell = number(item["customerSellsAt"])
+        if sell < buy:
+            raise ValueError(f"Alis satis yonu gecersiz: {code}")
+
+        timestamp = source_timestamp(item["updatedAt"])
+        if timestamp > now + 5 or now >= timestamp + CACHE_SECONDS:
+            raise ValueError(f"Kaynak fiyat tarihi gecersiz veya eski: {code}")
+
+        selected[code] = (buy, sell, timestamp)
+
+    if set(selected) != required_ids:
+        raise ValueError("Eksik urun fiyatlari")
+
+    # En eski gecerli urunun zamani tum tablonun son kullanma siniridir.
+    updated_at = min(value[2] for value in selected.values())
+    expires_at = updated_at + CACHE_SECONDS
     data = []
 
     def add_item(name, buy, sell):
         if buy <= 0 or sell <= 0 or sell < buy:
             raise ValueError(f"Gecersiz hesaplanan fiyat: {name}")
-        data.append({
-            "urun": name,
-            "alis": f"{buy:,.2f}",
-            "satis": f"{sell:,.2f}",
-        })
+        data.append({"urun": name, "alis": f"{buy:,.2f}", "satis": f"{sell:,.2f}"})
 
+    has_buy, has_sell, _ = selected[PRODUCTS["has"]]
+    ons_buy, ons_sell, _ = selected[PRODUCTS["ons"]]
     add_item("Ons ( $ )", ons_buy, ons_sell)
     add_item("Has Altın", has_buy, has_sell)
-
     add_item(
         "Gram Altın (24 Ayar)",
         has_buy * Decimal("0.995"),
         has_sell * Decimal("1.004") + 20,
     )
 
-    # Bu veri kaynagi iscilik dahil TL fiyatlarini hazir veriyor.
-    # Has ile tekrar carpmiyoruz.
+    # Sarrafiye fiyatlari iscilik dahil TL olarak hazir geliyor.
+    # Katsayilari yeniden uygulamiyoruz.
     for key, name, buy_offset, sell_offset in (
-        ("stl2", "E. Çeyrek", 0, 25),
-        ("stl4", "E. Yarım", 0, 50),
-        ("stl6", "E. Teklik", 0, 100),
-        ("stl10", "E. Ata Lira", -50, 100),
+        ("ceyrek", "E. Çeyrek", 0, 25),
+        ("yarim", "E. Yarım", 0, 50),
+        ("teklik", "E. Teklik", 0, 100),
+        ("ata", "E. Ata Lira", -50, 100),
     ):
-        item = sarrafiye[key]
-        if str(item.get("code", "")).strip() != name:
-            raise ValueError(f"Beklenmeyen urun: {key}")
-        buy, sell = quote(item)
+        buy, sell, _ = selected[PRODUCTS[key]]
         add_item(name, buy + buy_offset, sell + sell_offset)
 
     add_item(
@@ -98,15 +134,12 @@ def calculate_prices(main, sarrafiye):
         has_buy * Decimal("0.912") - 3,
         has_sell * Decimal("0.912"),
     )
-
-    return data
+    return data, updated_at, expires_at
 
 
 def gold_response(data, timestamp, expires):
     response = jsonify(data)
     response.headers["Cache-Control"] = "no-store"
-    # Kaynak gercek fiyat zamanini vermiyor.
-    # Bu deger son basarili veri ALMA zamanidir.
     response.headers["X-Prices-Updated-At"] = datetime.fromtimestamp(
         timestamp, tz=timezone.utc
     ).isoformat()
@@ -145,44 +178,28 @@ def gold_prices():
         if _CACHE["data"] is not None and now < _CACHE["expires"]:
             return gold_response(_CACHE["data"], _CACHE["ts"], _CACHE["expires"])
 
-        # Basarisiz veya zamani dolmus eski fiyatlar gosterilmez.
+        # Guncelligini kaybeden fiyatlar yeniden kullanilmaz.
         _CACHE.update({"data": None, "ts": 0, "expires": 0})
         if now < _CACHE["retry"]:
             return error_response()
 
         try:
-            started = time.time()
-            main = fetch_data(MAIN_URL)
-            sarrafiye = fetch_data(SARRAFIYE_URL)
-            data = calculate_prices(main, sarrafiye)
-            received = time.time()
-
-            # Iki istegin toplam gecikmesini de 60 saniyelik sureye dahil et.
-            expires = started + CACHE_SECONDS
-            if received >= expires:
-                raise ValueError("Veri alma suresi gecerlilik suresini asti")
-
+            payload = fetch_prices()
+            data, updated_at, expires_at = calculate_prices(payload, time.time())
+            if time.time() >= expires_at:
+                raise ValueError("Fiyat gecerlilik suresi doldu")
             _CACHE.update({
-                "data": data,
-                "ts": received,
-                "expires": expires,
-                "retry": 0,
+                "data": data, "ts": updated_at,
+                "expires": expires_at, "retry": 0
             })
-            return gold_response(data, received, expires)
-
+            return gold_response(data, updated_at, expires_at)
         except Exception as e:
-            print("Ozan Kur API error:", repr(e), flush=True)
+            print("Saglamoglu API error:", repr(e), flush=True)
             _CACHE.update({
                 "data": None, "ts": 0, "expires": 0,
-                "retry": time.time() + ERROR_RETRY_SECONDS,
+                "retry": time.time() + ERROR_RETRY_SECONDS
             })
             return error_response()
-
-
-
-
-
-
 
 
 
