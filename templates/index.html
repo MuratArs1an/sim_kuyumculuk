@@ -352,7 +352,7 @@ tbody tr:hover {
         <div class="card-header">
           <div class="card-title">
             <h1 id="card-title">Altın Alış / Satış Fiyatları</h1>
-            <p>Gram ve Cumhuriyet altını dahil — fiyatlar TL cinsindendir</p>
+            <p>Ons fiyatı USD, diğer fiyatlar TL cinsindendir</p>
           </div>
           <div class="updated">
             Son güncelleme: <span id="updated-at">--:--:--</span>
@@ -381,72 +381,200 @@ tbody tr:hover {
     <div class="footer">© 2025 Sim Kuyumculuk</div>
 
     <script>
-      const API_ENDPOINT = "/api/gold"; // backend endpoint
-      const REFRESH_MS = 60000; // 60s
+      const API_ENDPOINT = "/api/gold";
+      const REFRESH_MS = 60000;
+      const RETRY_MS = 15000;
+      const REQUEST_TIMEOUT_MS = 20000;
 
-      function formatTLString(s) {
-        // s önceden backend tarafından biçimlendirilmiş '2.095,40' gibi string döner
-        return s;
+      const pricesBody = document.getElementById("prices-body");
+      const updatedAt = document.getElementById("updated-at");
+      const expectedProducts = [
+        "Ons ( $ )", "Has Altın", "Gram Altın (24 Ayar)",
+        "E. Çeyrek", "E. Yarım", "E. Teklik",
+        "E. Ata Lira", "22 Ayar Hurda Bilezik"
+      ];
+
+      let refreshTimer;
+      let expiryTimer;
+      let deadline = 0;
+      let activeRequest = null;
+
+      function clearPrices(message) {
+        clearTimeout(expiryTimer);
+        deadline = 0;
+        pricesBody.textContent = "";
+        const row = document.createElement("tr");
+        const cell = document.createElement("td");
+        cell.colSpan = 3;
+        cell.className = "muted";
+        cell.textContent = message;
+        row.appendChild(cell);
+        pricesBody.appendChild(row);
+        updatedAt.textContent = "--:--:--";
       }
 
-      function renderRows(data) {
-        const rows = data.map((item) => {
-          const short = (item.name || item.urun || "").split(" ")[0] || "—";
-          const buy = item.buy || item.alis || "—";
-          const sell = item.sell || item.satis || "—";
-          
-          return `
-          <tr>
-            <td>
-              <div class="type-cell">
-                <div>
-                  <div class="product-name">${item.name || item.urun || "—"}</div>
-                </div>
-              </div>
-            </td>
-           <td>
-  <div class="price buy-price">
-    <span class="price-label">Alış</span>
-    ${formatTLString(buy)}
-  </div>
-</td>
-<td>
-  <div class="price sell-price">
-    <span class="price-label">Satış</span>
-    ${formatTLString(sell)}
-  </div>
-</td>
+      function formatPrice(value) {
+        // Backend: 10,026.68 -> ekranda 10.027
+        if (typeof value !== "string" ||
+            !/^(?:\d+|\d{1,3}(?:,\d{3})+)\.\d{2}$/.test(value)) {
+          throw new Error("Geçersiz fiyat biçimi");
+        }
+        const n = Number(value.replace(/,/g, ""));
+        if (!Number.isFinite(n) || n <= 0) {
+          throw new Error("Geçersiz fiyat");
+        }
+        return Math.round(n).toLocaleString("tr-TR", { maximumFractionDigits: 0 });
+      }
 
-          </tr>
-        `;
+      function priceCell(value, label, className) {
+        const td = document.createElement("td");
+        const div = document.createElement("div");
+        div.className = "price " + className;
+        const span = document.createElement("span");
+        span.className = "price-label";
+        span.textContent = label;
+        div.appendChild(span);
+        div.appendChild(document.createTextNode(formatPrice(value)));
+        td.appendChild(div);
+        return td;
+      }
+
+      function renderRows(data, sourceTime) {
+        if (!Array.isArray(data) || data.length !== expectedProducts.length) {
+          throw new Error("Eksik fiyat listesi");
+        }
+
+        const fragment = document.createDocumentFragment();
+        expectedProducts.forEach(function (name, index) {
+          const item = data[index];
+          if (!item || item.urun !== name) {
+            throw new Error("Eksik veya beklenmeyen ürün");
+          }
+          const tr = document.createElement("tr");
+          const td = document.createElement("td");
+          const outer = document.createElement("div");
+          outer.className = "type-cell";
+          const inner = document.createElement("div");
+          const product = document.createElement("div");
+          product.className = "product-name";
+          product.textContent = name;
+          inner.appendChild(product);
+          outer.appendChild(inner);
+          td.appendChild(outer);
+          tr.appendChild(td);
+          tr.appendChild(priceCell(item.alis, "Alış", "buy-price"));
+          tr.appendChild(priceCell(item.satis, "Satış", "sell-price"));
+          fragment.appendChild(tr);
         });
-        document.getElementById("prices-body").innerHTML = rows.join("\n");
-        document.getElementById("updated-at").textContent =
-          new Date().toLocaleString("tr-TR");
+
+        pricesBody.textContent = "";
+        pricesBody.appendChild(fragment);
+        updatedAt.textContent = new Date(sourceTime).toLocaleString(
+          "tr-TR", { timeZone: "Europe/Istanbul" }
+        );
+      }
+
+      function scheduleRefresh(ms) {
+        clearTimeout(refreshTimer);
+        refreshTimer = setTimeout(fetchAndUpdate, ms);
       }
 
       async function fetchAndUpdate() {
+        if (activeRequest || document.hidden) return;
+        const controller = new AbortController();
+        activeRequest = controller;
+        const started = performance.now();
+        const timeoutTimer = setTimeout(
+          function () { controller.abort(); }, REQUEST_TIMEOUT_MS
+        );
+        let nextDelay = RETRY_MS;
+
         try {
-          const res = await fetch(API_ENDPOINT, { cache: "no-store" });
+          const res = await fetch(API_ENDPOINT, {
+            cache: "no-store",
+            signal: controller.signal
+          });
           if (!res.ok) throw new Error("HTTP " + res.status);
-          const json = await res.json();
-          if (json.error) {
-            document.getElementById(
-              "prices-body"
-            ).innerHTML = `<tr><td colspan="3" class="muted">${json.error}</td></tr>`;
-            return;
+
+          const data = await res.json();
+          const sourceTime = Date.parse(res.headers.get("X-Prices-Updated-At") || "");
+          const expiry = Date.parse(res.headers.get("X-Prices-Expires-At") || "");
+          const serverTime = Date.parse(res.headers.get("Date") || "");
+
+          // Sunucu saatini kullan; istemcinin saati yanlis olabilir.
+          // HTTP Date saniye hassasiyetinde: 1 saniye emniyet payi.
+          const elapsed = performance.now() - started;
+          const remaining = Math.min(
+            expiry - serverTime - elapsed - 1000, REFRESH_MS
+          );
+
+          if (!Number.isFinite(sourceTime) ||
+              !Number.isFinite(expiry) ||
+              !Number.isFinite(serverTime) ||
+              expiry <= sourceTime ||
+              remaining <= 0 ||
+              document.hidden ||
+              controller.signal.aborted) {
+            throw new Error("Fiyatların süresi dolmuş veya tarih bilgisi eksik");
           }
-          renderRows(json);
-        } catch (err) {
-          document.getElementById(
-            "prices-body"
-          ).innerHTML = `<tr><td colspan="3" class="muted">Veri alınırken hata: ${err.message}</td></tr>`;
+
+          renderRows(data, sourceTime);
+          deadline = performance.now() + remaining;
+          clearTimeout(expiryTimer);
+          expiryTimer = setTimeout(function () {
+            clearPrices("Fiyatlar güncelleniyor...");
+          }, remaining);
+
+          // Kaynak suresi 60 saniyeden once doluyorsa erken yenile.
+          nextDelay = Math.max(1000, Math.min(REFRESH_MS, remaining));
+
+        } catch (error) {
+          clearPrices(
+            "Fiyatlar geçici olarak güncellenemiyor. Güncel fiyat için mağazamızla iletişime geçiniz."
+          );
+        } finally {
+          clearTimeout(timeoutTimer);
+          activeRequest = null;
+          if (!document.hidden) scheduleRefresh(nextDelay);
         }
       }
 
-      // ilk yükle ve periyodik yenile
+      function suspendPrices() {
+        clearTimeout(refreshTimer);
+        if (activeRequest) activeRequest.abort();
+        clearPrices("Fiyatlar güncelleniyor...");
+      }
+
+      function resumePrices() {
+        if (document.hidden) return;
+        if (deadline && performance.now() >= deadline) {
+          clearPrices("Fiyatlar güncelleniyor...");
+        }
+        if (!activeRequest) {
+          clearTimeout(refreshTimer);
+          fetchAndUpdate();
+        }
+      }
+
+      document.addEventListener("visibilitychange", function () {
+        if (document.hidden) suspendPrices();
+        else resumePrices();
+      });
+
+      window.addEventListener("pagehide", suspendPrices);
+      window.addEventListener("pageshow", function (event) {
+        if (event.persisted) resumePrices();
+      });
+      window.addEventListener("offline", function () {
+        suspendPrices();
+        clearPrices("İnternet bağlantısı yok. Fiyatlar gösterilemiyor.");
+      });
+      window.addEventListener("online", resumePrices);
+      window.addEventListener("focus", function () {
+        if (!deadline || performance.now() >= deadline) resumePrices();
+      });
+
       fetchAndUpdate();
-      setInterval(fetchAndUpdate, REFRESH_MS);
     </script>
   </body>
 </html>
